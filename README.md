@@ -46,7 +46,7 @@ Log4OM ──ws://127.0.0.1:50001──┘   per slice)         └── UDP  �
 
 * **One TCI port per slice.** Each channel is a port, a slice letter, a DAX channel and an RX gain. The defaults are Slice A → port 50001 → DAX 1 and Slice B → 50002 → DAX 2. Each WSJT-X or JTDX instance uses **TCI Client RX1** on its own port. A client set to RX2 also works: every receiver index on a port maps to that port's slice.
 * You can run as many channels as the radio has slices: 2, 4 or 8 depending on the model (the radio reports it; the default is 1 channel). Several clients can share a port (for example WSJT-X and a logger on the same slice), and they are kept in sync.
-* SmartSDR (or another GUI station) must be running, because it owns the slices. SmartSDR DAX is not needed. SliceTCI binds to the station you pick, so in multiFLEX "Slice A" means *that station's* Slice A.
+* SmartSDR (or another GUI station) must be running, because it owns the slices, unless you turn on [running without SmartSDR](#running-without-smartsdr). SmartSDR DAX is not needed. SliceTCI binds to the station you pick, so in multiFLEX "Slice A" means *that station's* Slice A.
 * When a client connects, the slice's DAX channel is set to match its assignment. You can turn this off in Settings (**Set the slice's DAX channel when a client connects**).
 * **Band changes.** After a tune to another band, whether from a TCI client or a band button in SmartSDR/Maestro, the radio does not send the slice's new `RF_frequency`; it only reports `transmit freq=` (seen on an AU-520 with v4.3.16). SliceTCI applies that to the TX slice, so clients follow band changes on the transmit slice. A tune from a TCI client that the radio accepts is kept even if the radio does not report it (#7). See the open items for band changes made in SmartSDR on other slices.
 
@@ -56,7 +56,7 @@ When the radio is remote (over a VPN, Tailscale or any internet link), expect so
 
 ## WSJT-X setup
 
-1. **Settings → Radio:** Rig **TCI Client RX1**, TCI Server `127.0.0.1:50001` (the channel's port). PTT method **CAT**. Mode **None** (SliceTCI switches USB/LSB to DIGU/DIGL itself when transmitting). Split operation **None** or **Fake It** (TCI split is not mapped yet).
+1. **Settings → Radio:** Rig **TCI Client RX1**, TCI Server `127.0.0.1:50001` (the channel's port). PTT method **CAT**. Mode **None** (SliceTCI switches USB/LSB to DIGU/DIGL itself when transmitting). Split operation **Rig**, **Fake It** or **None** (see [Split](#split)).
 
    ![WSJT-X Radio settings for SliceTCI](TCI-Rig.png)
 
@@ -74,6 +74,22 @@ The cause is a timing race inside WSJT-X improved:
 SliceTCI cannot fix this from the server side. To recover, click **Retry** in the error dialog, or open WSJT-X **Settings** and close it with **OK**. Either way the check runs again once the frequency is known, and WSJT-X works normally.
 
 For the second slice, run another WSJT-X instance (`wsjtx --rig-name=SliceB`) and point it at port 50002.
+
+## Split
+
+A client's `split_enable` uses a second slice as the transmit VFO. SliceTCI takes an existing transmit slice on the same band that no channel is using, or creates one next to the receive slice, so the radio needs a free slice. `vfo:0,1` is the transmit frequency. The transmit flag is never moved while the radio is on the air. Ending split, or the last client leaving, hands transmit back and removes a slice SliceTCI created.
+
+## S-meter, power and SWR
+
+`rx_sensors_enable` and `tx_sensors_enable` (30 to 1000 ms) report the signal level, and while that channel is transmitting, forward power, SWR and mic level from the radio's meters. The mic value is the radio's own dBFS reading.
+
+## CW macros
+
+`cw_macros` and `cw_msg` are sent by the radio's CWX keyer, so the transmit slice must be in CW. `cw_macros_stop`, `cw_macros_speed` and `cw_keyer_speed` (5 to 60 WPM) work, and CW stops if the client disconnects. Not supported: speed changes inside a message, joined prosigns (the letters are sent separately), correcting a queued callsign, `cw_macros_delay`, the CW terminal and the live keyer.
+
+## Running without SmartSDR
+
+Off by default (**Settings > Without SmartSDR**). When it is on and no GUI station is connected, SliceTCI registers as a station named `SliceTCI` and opens a slice for each channel. It is **receive only until you choose a TX antenna**. Power is held to the limit you set (default 10), and SliceTCI does not raise the radio's power, except that a radio reporting 0 for the new station is set to the limit.
 
 ## Transmit safety
 
@@ -98,16 +114,18 @@ TCI has no authentication, so SliceTCI limits who can reach it:
 
 The log window filters by level (Traffic, Debug, Info, Warnings, Errors) and by text. **Capture TCI/API traffic** records every TCI line in each direction (`#n <-`, `#n ->`) and every radio API command and status. Logs are also written daily to `%APPDATA%\SliceTCI\logs\` (the log window's **Folder** button). Each unkey line carries a TX summary, for example `keyed 12.6 s, 590 TX_CHRONO sent, 590 audio blocks received`.
 
-## TCI coverage (phase 1)
+## TCI coverage
 
 | Area | Commands |
 |---|---|
 | Init burst | `protocol`, `device`, `receive_only`, `trx_count:2` (both indices map to the port's slice, so RX1 and RX2 client settings work), `channel_count:2`, `vfo_limits`, `if_limits`, `modulations_list`, full state, `start`, `ready` |
-| Tuning | `vfo` (A sets; B echoes A), `dds`/`if` (read-only), `modulation`, `rx_filter_band`, `rit_*`, `xit_*` |
+| Tuning | `vfo` (B is the TX frequency in split, otherwise it echoes A), `split_enable`, `dds`/`if` (read-only), `modulation`, `rx_filter_band`, `rit_*`, `xit_*` |
 | TX | `trx` (incl. `tci` source), `tune`, `drive`, `tune_drive`, `tx_enable` |
 | Audio | `audio_start/stop`, `audio_samplerate` 8/12/24/48 kHz, `audio_stream_sample_type`, `audio_stream_channels`, `audio_stream_samples`, `tx_stream_audio_buffering`, TX_CHRONO pull model |
+| CW | `cw_macros`, `cw_msg`, `cw_macros_stop`, `cw_macros_speed` (and `_up`/`_down`), `cw_keyer_speed`, `cw_macros_empty` (out), `callsign_send` (out) |
+| Sensors | `rx_sensors_enable`, `tx_sensors_enable`, `rx_sensors`, `rx_channel_sensors`, `tx_sensors`, `rx_smeter` |
 | Spots | `spot`, `spot_delete`, `spot_clear` (in), `clicked_on_spot` (out) |
-| Ignored (logged once) | CW macros/keyer, volume/mute, NB/NR/ANF, sensors, IQ, line-out, and anything unknown |
+| Ignored (logged once) | live CW keyer and terminal, volume/mute, NB/NR/ANF, IQ, line-out, and anything unknown |
 
 Set commands are echoed to every client right away (WSJT-X waits for this). The value is then held until the radio confirms it, which stops stale radio status from making the value bounce.
 
@@ -149,7 +167,8 @@ tools/mkicon             draws the icon (build/appicon.png, build/windows/icon.i
 
 ## Not done yet / open items
 
-* Split (VFO B to TX frequency), CW macros, meters/sensors, IQ, and SmartLink are deferred, as are other phase 2/3 items in the requirements draft.
+* IQ and SmartLink are deferred, as are other phase 2/3 items in the requirements draft.
+* Split, sensors, CW macros and running without SmartSDR are tested against a fake radio only, not yet on real hardware. Try transmit into a dummy load first.
 * The TX gain trim is a simple software gain. The level that gives full rated power (OI-15) still has to be measured.
 * `PROTOCOL` reports `ExpertSDR3,2.0` by default for client compatibility (OI-23). You can change it in the UI.
 * A slice that is **not** the TX slice does not follow a band change made outside SliceTCI, because the radio reports no new frequency for it. Reconnect the client if that happens.
