@@ -3,7 +3,6 @@ package bridge
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/va3mw/SliceTCI/internal/config"
