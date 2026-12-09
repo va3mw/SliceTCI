@@ -49,22 +49,30 @@ func (b *Bridge) prepareOwnTX(s *flex.Snapshot, sl flex.Slice) error {
 		}
 		return nil
 	}
-	if !strings.EqualFold(sl.TXAnt, ant) {
-		if err := set(fmt.Sprintf("slice set %d txant=%s", sl.Index, ant)); err != nil {
+	// Move the TX flag first: the radio may then restore that band's stored
+	// antenna and power. After that always send ours, whatever the cached
+	// values say.
+	if !sl.TX {
+		if err := set(fmt.Sprintf("slice set %d tx=1", sl.Index)); err != nil {
 			return err
 		}
 	}
-	if s.TX.RFPower > limit {
-		if err := set(fmt.Sprintf("transmit set rfpower=%d", limit)); err != nil {
-			return err
-		}
+	if err := set(fmt.Sprintf("slice set %d txant=%s", sl.Index, ant)); err != nil {
+		return err
 	}
-	if s.TX.TunePower > limit {
-		if err := set(fmt.Sprintf("transmit set tunepower=%d", limit)); err != nil {
-			return err
+	now := b.radio.Snapshot().TX
+	// Never raise power. A radio reporting 0 for a new station gets the
+	// operator's limit, unless a client chose 0.
+	capped := func(p int) int {
+		if p == 0 && !b.ownDrive.Load() {
+			return limit
 		}
+		return min(p, limit)
 	}
-	return nil
+	if err := set(fmt.Sprintf("transmit set rfpower=%d", capped(now.RFPower))); err != nil {
+		return err
+	}
+	return set(fmt.Sprintf("transmit set tunepower=%d", capped(now.TunePower)))
 }
 
 // ensureOwnSlices opens the slices the channels need, A up to the highest

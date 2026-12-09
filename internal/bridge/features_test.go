@@ -95,7 +95,7 @@ func TestCWMacros(t *testing.T) {
 
 	// Speed markers and quotes are dropped; ~ is a comma.
 	c.send(`CW_MACROS:0,>cq~ "de" <va3mw;`)
-	radio.expect(t, `cwx send "CQ,\x7fDE\x7fVA3MW"`, time.Second)
+	radio.expect(t, "cwx send \"CQ,\x7fDE\x7fVA3MW\"", time.Second) // spaces go as byte 0x7F
 	radio.push("S0|interlock tx_client_handle=0x11111111 state=TRANSMITTING reason= source=SW tx_allowed=1 amplifier=")
 
 	// A second client may not transmit meanwhile.
@@ -118,6 +118,14 @@ func TestCWMacros(t *testing.T) {
 	if radio.sent("cwx clear") {
 		t.Error("cleared the keyer after a normal finish")
 	}
+
+	// CW_MSG replaces what is queued.
+	c.send("CW_MACROS:0,CQ;")
+	radio.expect(t, "cwx send \"CQ\"", time.Second)
+	c.send("CW_MSG:0,TU,RA6LH,599;")
+	radio.expect(t, "cwx clear", time.Second)
+	c.send("CW_MACROS_STOP;")
+	radio.expect(t, "xmit 0", time.Second)
 
 	// Disconnecting mid-message empties the keyer and unkeys.
 	c.send("CW_MACROS:0,AGN;")
@@ -181,4 +189,31 @@ func TestOwnStation(t *testing.T) {
 	radio.expect(t, "xmit 1", time.Second)
 	c.send("TRX:0,false;")
 	radio.expect(t, "xmit 0", time.Second)
+}
+
+// TestSplitTXSliceClosed: closing the split TX slice while keyed unkeys.
+func TestSplitTXSliceClosed(t *testing.T) {
+	radio, _, c := featureClient(t, 50966)
+	c.send("SPLIT_ENABLE:0,true;")
+	c.expect(t, "split_enable:0,true;", 2*time.Second)
+	c.send("TRX:0,true;")
+	radio.expect(t, "xmit 1", time.Second)
+	radio.push("S0000ABCD|slice 1 in_use=0")
+	radio.expect(t, "xmit 0", 2*time.Second)
+}
+
+// TestSplitLeavesOtherTransmissionAlone: ending split while the radio is on
+// the air must not move the TX flag.
+func TestSplitLeavesOtherTransmissionAlone(t *testing.T) {
+	radio, _, c := featureClient(t, 50967)
+	c.send("SPLIT_ENABLE:0,true;")
+	c.expect(t, "split_enable:0,true;", 2*time.Second)
+	radio.push("S0000ABCD|slice 1 tx=0")
+	radio.push("S0|interlock tx_client_handle=0x11111111 state=TRANSMITTING reason= source=MIC tx_allowed=1 amplifier=")
+	time.Sleep(200 * time.Millisecond)
+	c.send("SPLIT_ENABLE:0,false;")
+	radio.expect(t, "slice remove 1", time.Second)
+	if radio.sent("slice set 0 tx=1") {
+		t.Error("moved the TX flag during a transmission")
+	}
 }

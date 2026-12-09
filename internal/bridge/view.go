@@ -64,7 +64,7 @@ func (ch *Channel) viewOf(s *flex.Snapshot, sp splitState, canTX bool) view {
 		return v
 	}
 	if sp.on {
-		if tx, ok := sliceByIndex(s, sp.idx); ok {
+		if tx, ok := sp.find(s); ok {
 			v.Split, v.TXFreq = true, tx.FreqHz
 			v.Tune = tx.TX && s.TX.Tune
 			v.TRX = tx.TX && s.OurStationTransmitting() && !s.TX.Tune

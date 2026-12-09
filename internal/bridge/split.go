@@ -20,7 +20,9 @@ import (
 // splitState is kept per channel, guarded by Channel.mu.
 type splitState struct {
 	on     bool
-	idx    int   // radio index of the TX slice
+	idx    int    // radio index of the TX slice
+	letter string // with handle, tells it apart from a later slice at idx
+	handle uint32
 	ours   bool  // we created it, so we remove it
 	wanted int64 // last VFO B a client asked for
 }
@@ -37,6 +39,15 @@ func sliceByIndex(s *flex.Snapshot, idx int) (flex.Slice, bool) {
 	return flex.Slice{}, false
 }
 
+// find returns the split TX slice, if it is still the same one.
+func (sp splitState) find(s *flex.Snapshot) (flex.Slice, bool) {
+	sl, ok := sliceByIndex(s, sp.idx)
+	if !ok || sl.Letter != sp.letter || sl.ClientHandle != sp.handle {
+		return flex.Slice{}, false
+	}
+	return sl, true
+}
+
 func (ch *Channel) splitInfo() splitState {
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
@@ -50,7 +61,7 @@ func (ch *Channel) txSlice(s *flex.Snapshot) (flex.Slice, bool) {
 		return flex.Slice{}, false
 	}
 	if sp := ch.splitInfo(); sp.on {
-		return sliceByIndex(s, sp.idx)
+		return sp.find(s)
 	}
 	return rx, true
 }
@@ -106,6 +117,15 @@ func radioDo(send func(flex.ReplyFunc)) (string, error) {
 	}
 }
 
+// onAir reports whether anything is transmitting, ours or not. The TX flag
+// must not move then.
+func (b *Bridge) onAir() bool {
+	b.mu.Lock()
+	keyed := b.tx != nil
+	b.mu.Unlock()
+	return keyed || b.radio.Transmitting()
+}
+
 // createSlice creates a slice and waits for its status.
 func (b *Bridge) createSlice(args string) (flex.Slice, error) {
 	msg, err := radioDo(func(cb flex.ReplyFunc) { b.radio.CreateSlice(args, cb) })
@@ -146,6 +166,10 @@ func (b *Bridge) enableSplit(ch *Channel) error {
 		return fmt.Errorf("slice %s is not open", ch.cfg.Slice)
 	}
 	wanted := ch.splitInfo().wanted
+	// A VFO B left over from another band must not decide where we transmit.
+	if wanted != 0 && max(wanted-rx.FreqHz, rx.FreqHz-wanted) > 500_000 {
+		wanted = 0
+	}
 	var tx flex.Slice
 	ours := false
 	for _, sl := range snap.Slices {
@@ -188,17 +212,31 @@ func (b *Bridge) enableSplit(ch *Channel) error {
 			}
 		}
 		b.radio.SetSlice(sl.Index, "dax=0") // never share a DAX channel with a receiver
+		// Band persistence can restore an old slice instead of using the
+		// create arguments, so set mode and frequency and wait for both.
+		for _, set := range []func(flex.ReplyFunc){
+			func(cb flex.ReplyFunc) { b.radio.SetMode(sl.Index, rx.Mode, cb) },
+			func(cb flex.ReplyFunc) { b.radio.Tune(sl.Index, freq, cb) },
+		} {
+			if _, err := radioDo(set); err != nil {
+				b.radio.RemoveSlice(sl.Index)
+				return fmt.Errorf("cannot set up the TX slice: %w", err)
+			}
+		}
 		tx, ours = sl, true
 	}
 	ch.mu.Lock()
 	ch.split.on, ch.split.idx, ch.split.ours = true, tx.Index, ours
+	ch.split.letter, ch.split.handle = tx.Letter, tx.ClientHandle
 	ch.mu.Unlock()
 	if b.splitBy == nil {
 		b.splitBy = map[int]*Channel{}
 	}
 	b.splitBy[tx.Index] = ch
-	b.radio.SetSlice(tx.Index, "tx=1")
-	if wanted != 0 && tx.FreqHz != wanted {
+	if !b.onAir() { // otherwise the TX flag moves when this channel keys
+		b.radio.SetSlice(tx.Index, "tx=1")
+	}
+	if !ours && wanted != 0 && tx.FreqHz != wanted {
 		b.radio.Tune(tx.Index, wanted, nil)
 	}
 	ch.lg.Info("split on: receive Slice %s, transmit Slice %s", rx.Letter, tx.Letter)
@@ -219,11 +257,16 @@ func (b *Bridge) endSplit(ch *Channel, reason string) {
 	}
 	snap := b.radio.Snapshot()
 	if snap.Connected {
-		if rx, ok := snap.SliceByLetter(ch.cfg.Slice); ok {
+		busy := b.onAir()
+		if rx, ok := snap.SliceByLetter(ch.cfg.Slice); ok && !busy {
 			b.radio.SetSlice(rx.Index, "tx=1")
 		}
-		if _, ok := sliceByIndex(&snap, sp.idx); ok && sp.ours {
-			b.radio.RemoveSlice(sp.idx)
+		if sl, ok := sp.find(&snap); ok && sp.ours {
+			if sl.TX && b.radio.Transmitting() {
+				ch.lg.Warn("Slice %s is transmitting, so it was left open", sl.Letter)
+			} else {
+				b.radio.RemoveSlice(sp.idx)
+			}
 		}
 	}
 	ch.lg.Info("split off: %s", reason)
@@ -245,11 +288,20 @@ func (ch *Channel) dropLostSplit(s *flex.Snapshot) {
 		if _, ok := s.SliceByLetter(ch.cfg.Slice); !ok {
 			return // the whole station is reshuffling; decide later
 		}
-		if _, ok := sliceByIndex(s, sp.idx); ok {
+		if _, ok := sp.find(s); ok {
+			return
+		}
+		// s may be older than the split itself.
+		fresh := ch.b.radio.Snapshot()
+		if _, ok := sp.find(&fresh); ok {
 			return
 		}
 	}
 	ch.mu.Lock()
+	if ch.split != sp {
+		ch.mu.Unlock()
+		return
+	}
 	ch.split = splitState{}
 	ch.mu.Unlock()
 	ch.lg.Warn("split off: the TX slice is gone")

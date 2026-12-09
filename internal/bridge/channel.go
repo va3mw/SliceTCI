@@ -149,6 +149,12 @@ func (ch *Channel) start() {
 }
 
 func (ch *Channel) stop() {
+	ch.mu.Lock()
+	keyers := ch.clientList()
+	ch.mu.Unlock()
+	for _, c := range keyers { // unkey before the TX flag moves
+		ch.b.releaseTX(c, "channel stopped")
+	}
 	ch.b.endSplit(ch, "channel stopped")
 	if ch.srv != nil {
 		ch.srv.Close()

@@ -34,6 +34,7 @@ type txOwner struct {
 	lastChrono  time.Time
 	outstanding int // 48 kHz frames requested by TX_CHRONO and not yet received
 	restoreDAX  bool
+	txIdx       int   // radio slice being transmitted on
 	cw          *cwTx // non-nil while CW macros are being sent
 	chronos     int   // TX_CHRONO requests sent this session
 	blocks      int   // TX audio blocks received this session
@@ -78,6 +79,9 @@ type Bridge struct {
 	splitMu  sync.Mutex       // serialises slice creation and removal
 	splitBy  map[int]*Channel // TX slice index -> channel, guarded by splitMu
 	ownEpoch atomic.Uint64    // radio session whose own slices were opened
+
+	cwMu     sync.Mutex  // orders "cwx send" against "cwx clear"
+	ownDrive atomic.Bool // a client has set the power on our own station
 
 	uiDirty atomic.Bool
 	quit    chan struct{}
@@ -274,7 +278,9 @@ func (b *Bridge) onRadioUpdate() {
 	if o != nil {
 		if !snap.Connected {
 			b.releaseTX(o.c, "radio connection lost")
-		} else if _, ok := o.c.ch.txSlice(&snap); !ok {
+		} else if _, ok := snap.SliceByLetter(o.c.ch.cfg.Slice); !ok {
+			b.releaseTX(o.c, "transmitting slice was closed")
+		} else if _, ok := sliceByIndex(&snap, o.txIdx); !ok {
 			b.releaseTX(o.c, "transmitting slice was closed")
 		}
 	}
@@ -344,6 +350,8 @@ func (b *Bridge) keyedOn(ch *Channel) bool {
 
 // requestTX keys the transmitter for client c on its channel's TX slice.
 func (b *Bridge) requestTX(c *client, tciAudio, tune bool) error {
+	b.splitMu.Lock() // split must not change while we set up the transmission
+	defer b.splitMu.Unlock()
 	snap := b.radio.Snapshot()
 	sl, err := b.canTransmit(c.ch, &snap)
 	if err != nil {
@@ -373,7 +381,7 @@ func (b *Bridge) requestTX(c *client, tciAudio, tune bool) error {
 		o = &txOwner{c: c, since: now, minFifoFrames: -1}
 		b.tx = o
 	}
-	o.tciAudio, o.tune = tciAudio, tune
+	o.tciAudio, o.tune, o.txIdx = tciAudio, tune, sl.Index
 	o.lastAudio, o.outstanding = now, 0
 	var setDAX, tempDAX, openRender bool
 	var digitalMode string
@@ -519,6 +527,12 @@ func (b *Bridge) releaseTX(c *client, reason string) {
 		b.mu.Unlock()
 		return
 	}
+	b.endTX(o, reason)
+}
+
+// endTX ends o's transmission. It is called with b.mu held and unlocks it.
+func (b *Bridge) endTX(o *txOwner, reason string) {
+	c := o.c
 	b.tx = nil
 	r := b.render
 	b.render = nil
@@ -527,8 +541,10 @@ func (b *Bridge) releaseTX(c *client, reason string) {
 	switch {
 	case o.cw != nil:
 		if reason != "CW sent" { // cut short: empty the keyer and unkey
+			b.cwMu.Lock()
 			b.radio.ClearCW()
 			b.radio.Xmit(false)
+			b.cwMu.Unlock()
 		}
 	case o.tune:
 		b.radio.TuneTX(false)
@@ -647,10 +663,12 @@ func (b *Bridge) txLoop() {
 			continue
 		}
 		if o.cw != nil {
-			why := b.cwFinished(o.cw)
-			b.mu.Unlock()
-			if why != "" {
-				b.releaseTX(o.c, why)
+			// Decide and release in one step, so text queued meanwhile is
+			// never left sending without an owner.
+			if why := b.cwFinished(o.cw); why != "" {
+				b.endTX(o, why)
+			} else {
+				b.mu.Unlock()
 			}
 			continue
 		}

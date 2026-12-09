@@ -435,7 +435,11 @@ func (c *client) dispatch(cmd tci.Command) {
 	case "drive", "tune_drive":
 		if len(a) >= 2 {
 			if p, ok := atoi(a[1]); ok && p >= 0 && p <= 100 {
-				p = b.ownPower(b.radio.Snapshot().OwnStation, p)
+				own := b.radio.Snapshot().OwnStation
+				if own {
+					b.ownDrive.Store(true)
+				}
+				p = b.ownPower(own, p)
 				key := map[string]string{"drive": "rfpower", "tune_drive": "tunepower"}[cmd.Name]
 				b.radio.SetTransmit(key + "=" + strconv.Itoa(p))
 				ch.pinAndBroadcast(c, cmd.Name, p, tci.Fmt(cmd.Name, 0, p))

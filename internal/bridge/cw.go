@@ -114,10 +114,13 @@ func speedLines(wpm int) []string {
 
 // sendCW queues text on the radio for client c. call and callEnd are set for
 // CW_MSG, so the client can be told when the callsign has gone out.
-func (b *Bridge) sendCW(c *client, text, call string, callEnd int) error {
+// replace (CW_MSG) stops what is queued; macros are appended.
+func (b *Bridge) sendCW(c *client, text, call string, callEnd int, replace bool) error {
 	if strings.TrimSpace(text) == "" {
 		return errors.New("nothing to send")
 	}
+	b.splitMu.Lock()
+	defer b.splitMu.Unlock()
 	snap := b.radio.Snapshot()
 	sl, err := b.canTransmit(c.ch, &snap)
 	if err != nil {
@@ -145,14 +148,18 @@ func (b *Bridge) sendCW(c *client, text, call string, callEnd int) error {
 
 	b.mu.Lock()
 	o = b.tx
+	queued := o != nil
 	if o == nil {
-		o = &txOwner{c: c, since: time.Now(), minFifoFrames: -1, cw: &cwTx{callEnd: -1}}
+		o = &txOwner{c: c, txIdx: sl.Index, since: time.Now(), minFifoFrames: -1, cw: &cwTx{callEnd: -1}}
 		b.tx = o
 	} else if o.c != c || o.cw == nil {
 		b.mu.Unlock()
 		return errors.New("another transmission started")
 	}
 	cw := o.cw
+	if replace && queued {
+		cw.last, cw.call, cw.callEnd, cw.deadline = 0, "", -1, time.Time{}
+	}
 	cw.pending++
 	cw.empty, cw.idleFrom = false, time.Time{}
 	if cw.deadline.Before(time.Now()) {
@@ -165,6 +172,17 @@ func (b *Bridge) sendCW(c *client, text, call string, callEnd int) error {
 		b.radio.SetSlice(sl.Index, "tx=1")
 	}
 	b.lg.Info("client #%d sends CW on Slice %s: %s", c.id, sl.Letter, text)
+	b.cwMu.Lock()
+	defer b.cwMu.Unlock()
+	b.mu.Lock()
+	stillOurs := b.tx == o
+	b.mu.Unlock()
+	if !stillOurs {
+		return errors.New("stopped before the text reached the radio")
+	}
+	if replace && queued {
+		b.radio.ClearCW()
+	}
 	b.radio.SendCW(text, func(code uint32, msg string) {
 		if code != 0 {
 			go b.releaseTX(c, "the radio refused the CW text")
@@ -258,7 +276,7 @@ func (c *client) handleCW(cmd tci.Command) {
 		}
 		text, call, callEnd = cwMessage(a[1], a[2], strings.Join(a[3:], ","))
 	}
-	if err := b.sendCW(c, text, call, callEnd); err != nil {
+	if err := b.sendCW(c, text, call, callEnd, cmd.Name == "cw_msg"); err != nil {
 		ch.lg.Warn("#%d CW refused: %v", c.id, err)
 	}
 }
