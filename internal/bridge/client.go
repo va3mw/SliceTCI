@@ -50,6 +50,8 @@ type client struct {
 	txRs       *audio.Resampler
 	txRsKey    int
 	dropped    int
+	rxSensors  sensorState
+	txSensors  sensorState
 	ignored    map[string]bool
 }
 
@@ -332,15 +334,33 @@ func (c *client) dispatch(cmd tci.Command) {
 			if err != nil || hz <= 0 {
 				return
 			}
-			if a[1] != "0" {
-				ch.lg.Debug("#%d VFO B set not supported (split not mapped yet); echoing VFO A", c.id)
-			} else if idx := needSlice(); idx >= 0 {
+			if a[1] == "1" {
+				// Remembered so split can be enabled after VFO B is set.
+				ch.mu.Lock()
+				ch.split.wanted = hz
+				sp := ch.split
+				ch.mu.Unlock()
+				if sp.on {
+					b.radio.Tune(sp.idx, hz, b.resyncOnError(ch))
+					ch.pinAndBroadcast(c, "txfreq", hz, tci.Fmt("vfo", 0, 1, hz))
+					return
+				}
+			} else if idx := needSlice(); a[1] == "0" && idx >= 0 {
 				b.radio.Tune(idx, hz, b.resyncOnError(ch))
-				ch.pinAndBroadcast(c, "freq", hz, freqLines(hz)...)
+				echo := []string{tci.Fmt("vfo", 0, 0, hz), tci.Fmt("dds", 0, hz)}
+				if !ch.splitInfo().on {
+					echo = freqLines(hz)
+				}
+				ch.pinAndBroadcast(c, "freq", hz, echo...)
 				return
 			}
 		}
-		c.sendText(tci.Fmt("vfo", 0, a[1], ch.currentView().Freq))
+		cur := ch.currentView()
+		if a[1] == "1" {
+			c.sendText(tci.Fmt("vfo", 0, 1, cur.vfoB()))
+			return
+		}
+		c.sendText(tci.Fmt("vfo", 0, a[1], cur.Freq))
 	case "dds":
 		// DDS is documented (and advertised to clients) as read-only: it
 		// must echo without retuning the radio. JTDX's "Fake It" split sends
@@ -370,6 +390,9 @@ func (c *client) dispatch(cmd tci.Command) {
 			} else if idx := needSlice(); idx >= 0 {
 				name := tci.FlexToTCI(mode)
 				b.radio.SetMode(idx, mode, b.resyncOnError(ch))
+				if sp := ch.splitInfo(); sp.on {
+					b.radio.SetMode(sp.idx, mode, nil)
+				}
 				ch.pinAndBroadcast(c, "mode", name, tci.Fmt("modulation", 0, name))
 				return
 			}
@@ -412,6 +435,7 @@ func (c *client) dispatch(cmd tci.Command) {
 	case "drive", "tune_drive":
 		if len(a) >= 2 {
 			if p, ok := atoi(a[1]); ok && p >= 0 && p <= 100 {
+				p = b.ownPower(b.radio.Snapshot().OwnStation, p)
 				key := map[string]string{"drive": "rfpower", "tune_drive": "tunepower"}[cmd.Name]
 				b.radio.SetTransmit(key + "=" + strconv.Itoa(p))
 				ch.pinAndBroadcast(c, cmd.Name, p, tci.Fmt(cmd.Name, 0, p))
@@ -423,11 +447,55 @@ func (c *client) dispatch(cmd tci.Command) {
 		c.sendText(tci.Fmt("tx_enable", 0, v.TXEnable))
 	case "split_enable":
 		if len(a) >= 2 {
-			if on, _ := tci.ParseBool(a[1]); on {
-				ch.lg.Warn("#%d split is not supported yet; set the client's split to None or Fake It", c.id)
+			if on, ok := tci.ParseBool(a[1]); ok {
+				if !on {
+					if b.keyedOn(ch) {
+						ch.lg.Warn("#%d split stays on while transmitting", c.id)
+					} else {
+						b.endSplit(ch, fmt.Sprintf("client #%d", c.id))
+					}
+				} else if err := b.enableSplit(ch); err != nil {
+					ch.lg.Warn("#%d split refused: %v", c.id, err)
+				}
+				snap := b.radio.Snapshot()
+				ch.sync(&snap)
 			}
 		}
-		c.sendText(tci.Fmt("split_enable", 0, false))
+		c.sendText(tci.Fmt("split_enable", 0, ch.splitInfo().on))
+	case "rx_sensors_enable":
+		c.setSensors(&c.rxSensors, a)
+	case "tx_sensors_enable":
+		c.setSensors(&c.txSensors, a)
+	case "rx_smeter":
+		b.radio.SubscribeMeters()
+		if dbm, ok := b.radio.SignalLevel(v.SliceIdx); ok && v.Present {
+			ch2 := "0"
+			if len(a) >= 2 && a[1] == "1" {
+				ch2 = "1"
+			}
+			c.sendText(tci.Fmt("rx_smeter", 0, ch2, level(dbm)))
+		}
+	case "cw_macros", "cw_msg":
+		c.handleCW(cmd)
+	case "cw_macros_stop":
+		b.stopCW(c)
+	case "cw_macros_speed", "cw_keyer_speed":
+		if len(a) >= 1 {
+			if n, ok := atoi(a[0]); ok {
+				b.setCWSpeed(n)
+				return
+			}
+		}
+		c.sendText(tci.Fmt(cmd.Name, b.cwSpeed()))
+	case "cw_macros_speed_up", "cw_macros_speed_down":
+		if len(a) >= 1 {
+			if n, ok := atoi(a[0]); ok && n > 0 && n <= maxWPM {
+				if cmd.Name == "cw_macros_speed_down" {
+					n = -n
+				}
+				b.setCWSpeed(b.cwSpeed() + n)
+			}
+		}
 	case "rit_enable", "xit_enable":
 		key := strings.TrimSuffix(cmd.Name, "_enable") + "_on"
 		if len(a) >= 2 {

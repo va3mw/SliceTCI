@@ -24,10 +24,21 @@ type view struct {
 	RIT       int
 	XITOn     bool
 	XIT       int
+	Split     bool
+	TXFreq    int64 // VFO B while split is on
+	CWSpeed   int
+}
+
+// vfoB is what TCI channel B shows: the TX frequency in split, else VFO A.
+func (v view) vfoB() int64 {
+	if v.Split {
+		return v.TXFreq
+	}
+	return v.Freq
 }
 
 func computeView(s *flex.Snapshot, letter string) view {
-	v := view{SliceIdx: -1}
+	v := view{SliceIdx: -1, CWSpeed: s.TX.CWSpeed}
 	sl, ok := s.SliceByLetter(letter)
 	if !s.Connected || !ok {
 		return v
@@ -42,6 +53,26 @@ func computeView(s *flex.Snapshot, letter string) view {
 	v.TXEnable = s.TxEnabled()
 	v.Tune = sl.TX && s.TX.Tune
 	v.TRX = sl.TX && s.OurStationTransmitting() && !s.TX.Tune
+	return v
+}
+
+// viewOf is computeView plus the channel's split slice and the transmit
+// limits of an own station.
+func (ch *Channel) viewOf(s *flex.Snapshot, sp splitState, canTX bool) view {
+	v := computeView(s, ch.cfg.Slice)
+	if !v.Present {
+		return v
+	}
+	if sp.on {
+		if tx, ok := sliceByIndex(s, sp.idx); ok {
+			v.Split, v.TXFreq = true, tx.FreqHz
+			v.Tune = tx.TX && s.TX.Tune
+			v.TRX = tx.TX && s.OurStationTransmitting() && !s.TX.Tune
+		}
+	}
+	if s.OwnStation && !canTX {
+		v.TXEnable = false
+	}
 	return v
 }
 
@@ -86,6 +117,8 @@ var pinnable = map[string]struct {
 	"mode":       {func(v *view) any { return v.Mode }, func(v *view, x any) { v.Mode = x.(string) }},
 	"trx":        {func(v *view) any { return v.TRX }, func(v *view, x any) { v.TRX = x.(bool) }},
 	"tune":       {func(v *view) any { return v.Tune }, func(v *view, x any) { v.Tune = x.(bool) }},
+	"split":      {func(v *view) any { return v.Split }, func(v *view, x any) { v.Split = x.(bool) }},
+	"txfreq":     {func(v *view) any { return v.TXFreq }, func(v *view, x any) { v.TXFreq = x.(int64) }},
 	"drive":      {func(v *view) any { return v.Drive }, func(v *view, x any) { v.Drive = x.(int) }},
 	"tune_drive": {func(v *view) any { return v.TuneDrive }, func(v *view, x any) { v.TuneDrive = x.(int) }},
 }
@@ -119,7 +152,13 @@ func freqLines(f int64) []string {
 func diff(old, cur view, full bool) []string {
 	var out []string
 	if full || old.Freq != cur.Freq {
-		out = append(out, freqLines(cur.Freq)...)
+		out = append(out, tci.Fmt("vfo", 0, 0, cur.Freq))
+	}
+	if full || old.vfoB() != cur.vfoB() {
+		out = append(out, tci.Fmt("vfo", 0, 1, cur.vfoB()))
+	}
+	if full || old.Freq != cur.Freq {
+		out = append(out, tci.Fmt("dds", 0, cur.Freq))
 	}
 	if full {
 		out = append(out, tci.Fmt("if", 0, 0, 0), tci.Fmt("if", 0, 1, 0))
@@ -145,8 +184,11 @@ func diff(old, cur view, full bool) []string {
 	if full || old.TuneDrive != cur.TuneDrive {
 		out = append(out, tci.Fmt("tune_drive", 0, cur.TuneDrive))
 	}
-	if full {
-		out = append(out, tci.Fmt("split_enable", 0, false))
+	if full || old.Split != cur.Split {
+		out = append(out, tci.Fmt("split_enable", 0, cur.Split))
+	}
+	if !full && old.CWSpeed != cur.CWSpeed && cur.CWSpeed > 0 {
+		out = append(out, speedLines(cur.CWSpeed)...)
 	}
 	if full || old.RITOn != cur.RITOn {
 		out = append(out, tci.Fmt("rit_enable", 0, cur.RITOn))

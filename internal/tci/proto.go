@@ -71,6 +71,8 @@ var indexed = map[string]bool{
 	"split_enable": true, "rit_enable": true, "rit_offset": true, "xit_enable": true,
 	"xit_offset": true, "rx_enable": true, "audio_start": true, "audio_stop": true,
 	"rx_channel_enable": true, "tx_frequency": true,
+	"rx_sensors": true, "rx_channel_sensors": true, "tx_sensors": true, "rx_smeter": true,
+	"cw_macros": true, "cw_msg": true, "cw_macros_empty": true,
 }
 
 // IsIndexed reports whether cmd's first argument is a transceiver index.

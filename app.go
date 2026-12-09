@@ -240,6 +240,8 @@ func (a *App) SetOptions(o config.Options) error {
 		}
 	}
 	a.log.SetTraffic(o.LogTraffic)
+	a.log.Log(logx.Info, "app", "without SmartSDR: %v, TX antenna %q, power limit %d%%", o.OwnStation, o.OwnTXAnt, o.OwnMaxPower)
+	go a.bridge.ApplyOwnStation()
 	a.log.Log(logx.Info, "app", "options: unkey timeout %d ms, max TX %d s, protocol name %q, auto DAX %v, digital on TX %v, spots %v, traffic log %v",
 		o.UnkeyTimeoutMs, o.MaxTXSeconds, o.ProtocolName, o.SetSliceDAX, o.DigitalOnTX, o.Spots, o.LogTraffic)
 	a.pushStatus()

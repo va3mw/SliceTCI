@@ -1,0 +1,18 @@
+# Tests and builds feature branches. Nothing is published.
+name: ci
+on:
+  push:
+    branches: ["feature/**"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: go run github.com/wailsapp/wails/v2/cmd/wails@v2.16.0 build -skipbindings

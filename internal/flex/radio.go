@@ -33,6 +33,8 @@ type Slice struct {
 	ModeList     []string `json:"mode_list"`
 	SampleRate   int      `json:"sample_rate"` // DAX audio rate of this slice
 	Locked       bool     `json:"locked"`
+	Pan          string   `json:"pan"`    // panadapter the slice is on, "0x40000000"
+	TXAnt        string   `json:"tx_ant"` // transmit antenna
 
 	freqReports int // times the radio has reported this slice's frequency
 }
@@ -51,6 +53,7 @@ type TxState struct {
 	Tune      bool `json:"tune"`
 	DAX       bool `json:"dax"`
 	Inhibit   bool `json:"inhibit"`
+	CWSpeed   int  `json:"cw_speed"` // keyer speed, WPM; 0 until reported
 }
 
 type Interlock struct {
@@ -68,6 +71,7 @@ func (i Interlock) Transmitting() bool {
 // Snapshot is a consistent copy of the radio state.
 type Snapshot struct {
 	Connected    bool      `json:"connected"`
+	OwnStation   bool      `json:"own_station"` // running without SmartSDR, as our own station
 	IP           string    `json:"ip"`
 	Model        string    `json:"model"`
 	Nickname     string    `json:"nickname"`
@@ -142,6 +146,10 @@ type Radio struct {
 	// not block.
 	OnSpot func(index int, event string)
 
+	// OnCWSent (optional, set before Connect) receives the CWX buffer index
+	// of the character the radio has reached. Same rules as OnSpot.
+	OnCWSent func(index int)
+
 	mu          sync.Mutex
 	conn        net.Conn
 	connected   bool
@@ -160,6 +168,10 @@ type Radio struct {
 	boundName   string
 	lastRx      time.Time
 	stop        chan struct{}
+	ownStation  bool // registered as a GUI client of our own
+	ownEnabled  func() (bool, string)
+	ownSaved    func(string)
+	meters      meterTable
 
 	udp      *net.UDPConn
 	udpPort  int
@@ -212,8 +224,18 @@ func (r *Radio) Disconnect() {
 func (r *Radio) SetStation(name string) {
 	r.mu.Lock()
 	r.wantStation = name
-	r.boundHandle, r.boundName = 0, ""
+	own, ip, model, connected := r.ownStation, r.ip, r.model, r.stop != nil
+	if !own {
+		r.boundHandle, r.boundName = 0, ""
+	}
 	r.mu.Unlock()
+	if own {
+		// A client cannot stop being a GUI client; start a new session.
+		if name != "" && connected {
+			r.Connect(ip, model, name)
+		}
+		return
+	}
 	r.tryBind()
 	r.notify()
 }
@@ -262,6 +284,8 @@ func (r *Radio) session(ip string, stop chan struct{}) error {
 	r.stations = map[uint32]*Station{}
 	r.tx, r.il = TxState{}, Interlock{TxAllowed: true}
 	r.boundHandle, r.boundName, r.myHandle = 0, "", 0
+	r.ownStation = false
+	r.meters = meterTable{}
 	r.lastRx = time.Now()
 	r.mu.Unlock()
 
@@ -278,6 +302,7 @@ func (r *Radio) session(ip string, stop chan struct{}) error {
 		r.udp, r.vitaAddr = nil, nil
 		r.streams = map[uint32]*stream{}
 		r.boundHandle, r.boundName = 0, ""
+		r.ownStation = false
 		r.mu.Unlock()
 		r.notify()
 	}()
@@ -337,10 +362,11 @@ func (r *Radio) handleLine(line string) {
 		r.connected = true
 		udpPort := r.udpPort
 		r.mu.Unlock()
-		atomic.AddUint64(&r.epoch, 1)
+		epoch := atomic.AddUint64(&r.epoch, 1)
+		time.AfterFunc(OwnStationWait, func() { r.maybeOwnStation(epoch) })
 		r.log.Info("connected, our client handle 0x%08X", h)
 		// Interlock status arrives with "sub tx all"; there is no interlock subscription.
-		for _, s := range []string{"sub client all", "sub slice all", "sub tx all", "sub radio all", "sub spot all"} {
+		for _, s := range []string{"sub client all", "sub slice all", "sub tx all", "sub radio all", "sub spot all", "sub cwx all"} {
 			r.Command(s, nil)
 		}
 		r.Command("info", r.onInfo)
@@ -481,11 +507,24 @@ func (r *Radio) Command(cmd string, cb ReplyFunc) {
 // handleStatus applies a status line. It returns true if the line is one
 // whose state is tracked (the caller then notifies), changed or not.
 func (r *Radio) handleStatus(body string) bool {
+	// Meter definitions use '#' between fields and may contain spaces.
+	if rest, ok := strings.CutPrefix(body, "meter "); ok {
+		r.applyMeters(rest)
+		return false
+	}
 	fields := strings.Fields(body)
 	if len(fields) == 0 {
 		return false
 	}
 	switch fields[0] {
+	case "cwx":
+		kv := ParseKV(strings.Join(fields[1:], " "))
+		if v, ok := kv["sent"]; ok && r.OnCWSent != nil {
+			if idx, err := strconv.Atoi(v); err == nil {
+				r.OnCWSent(idx)
+			}
+		}
+		return false
 	case "slice":
 		if len(fields) < 2 {
 			return false
@@ -539,6 +578,9 @@ func (r *Radio) handleStatus(body string) bool {
 		}
 		if v, ok := kv["tunepower"]; ok {
 			r.tx.TunePower, _ = strconv.Atoi(v)
+		}
+		if v, ok := kv["speed"]; ok {
+			r.tx.CWSpeed, _ = strconv.Atoi(v)
 		}
 		if v, ok := kv["tune"]; ok {
 			r.tx.Tune = v == "1"
@@ -624,6 +666,10 @@ func (r *Radio) applySlice(idx int, kv map[string]string) {
 			}
 		case "lock":
 			s.Locked = v == "1"
+		case "pan":
+			s.Pan = v
+		case "txant":
+			s.TXAnt = v
 		case "mode":
 			s.Mode = v
 		case "filter_lo":
@@ -700,7 +746,7 @@ func (r *Radio) applyClient(h uint32, state string, kv map[string]string) {
 // With no station chosen, a single GUI station is picked automatically.
 func (r *Radio) tryBind() {
 	r.mu.Lock()
-	if !r.connected || r.boundHandle != 0 {
+	if !r.connected || r.boundHandle != 0 || r.ownStation {
 		r.mu.Unlock()
 		return
 	}
@@ -742,6 +788,7 @@ func (r *Radio) Snapshot() Snapshot {
 	defer r.mu.Unlock()
 	s := Snapshot{
 		Connected:    r.connected,
+		OwnStation:   r.ownStation,
 		IP:           r.ip,
 		Model:        r.model,
 		Nickname:     r.nickname,
@@ -840,6 +887,30 @@ func (r *Radio) AddSpot(kv string, cb ReplyFunc) {
 }
 func (r *Radio) RemoveSpot(index int) {
 	r.Command(fmt.Sprintf("spot remove %d", index), nil)
+}
+
+// CreateSlice creates a slice. args are "slice create" key=value pairs. The
+// reply carries the new slice's index.
+func (r *Radio) CreateSlice(args string, cb ReplyFunc) {
+	r.Command("slice create "+args, cb)
+}
+
+func (r *Radio) RemoveSlice(index int) {
+	r.Command(fmt.Sprintf("slice remove %d", index), nil)
+}
+
+// SendCW queues text in the radio's CWX keyer. The reply starts with the
+// buffer index of the first character. The caller must pass text already
+// limited to what a CWX command can carry.
+func (r *Radio) SendCW(text string, cb ReplyFunc) {
+	r.Command(`cwx send "`+strings.ReplaceAll(text, " ", "\x7f")+`"`, cb)
+}
+func (r *Radio) ClearCW() { r.Command("cwx clear", nil) }
+func (r *Radio) SetCWSpeed(wpm int) {
+	r.Command(fmt.Sprintf("cw wpm %d", wpm), nil)
+}
+func (r *Radio) SetCWDelay(ms int) {
+	r.Command(fmt.Sprintf("cwx delay %d", ms), nil)
 }
 
 // OnOff renders a bool as the radio API's 1/0.

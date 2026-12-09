@@ -34,8 +34,9 @@ type txOwner struct {
 	lastChrono  time.Time
 	outstanding int // 48 kHz frames requested by TX_CHRONO and not yet received
 	restoreDAX  bool
-	chronos     int // TX_CHRONO requests sent this session
-	blocks      int // TX audio blocks received this session
+	cw          *cwTx // non-nil while CW macros are being sent
+	chronos     int   // TX_CHRONO requests sent this session
+	blocks      int   // TX audio blocks received this session
 
 	// TX audio health, reported when the transmission ends.
 	chronoSent    []time.Time   // send times of unanswered TX_CHRONO requests, oldest first
@@ -74,6 +75,10 @@ type Bridge struct {
 	spotMu sync.Mutex
 	spots  map[string]*spot // by callsign; see spots.go
 
+	splitMu  sync.Mutex       // serialises slice creation and removal
+	splitBy  map[int]*Channel // TX slice index -> channel, guarded by splitMu
+	ownEpoch atomic.Uint64    // radio session whose own slices were opened
+
 	uiDirty atomic.Bool
 	quit    chan struct{}
 }
@@ -83,6 +88,13 @@ func New(l *logx.Logger, cfg *config.Store, onUI func()) *Bridge {
 	b.fifo = audio.NewFifo(audio.Rate) // up to 1 s of TX audio
 	b.radio = flex.NewRadio(l, b.onRadioUpdate)
 	b.radio.OnSpot = b.onSpotEvent
+	b.radio.OnCWSent = b.onCWSent
+	b.radio.SetOwnStation(func() (on bool, id string) {
+		cfg.Read(func(c *config.Config) { on, id = c.OwnStation, c.OwnClientID })
+		return
+	}, func(id string) {
+		b.saveConfig(func(c *config.Config) { c.OwnClientID = id })
+	})
 	b.dtx = newDirectTX(b.radio, l.Src("dax-tx"))
 	b.dtx.int16Mode = func() (on bool) {
 		cfg.Read(func(c *config.Config) { on = !c.TXFloat })
@@ -97,6 +109,7 @@ func (b *Bridge) Start() {
 	b.disc.Start()
 	b.ApplyChannels()
 	go b.txLoop()
+	go b.sensorLoop()
 	go b.uiLoop()
 	c := b.cfg.Get()
 	if c.AutoConnect && (c.RadioSerial != "" || c.RadioIP != "") {
@@ -116,6 +129,7 @@ func (b *Bridge) Start() {
 func (b *Bridge) Shutdown() {
 	close(b.quit)
 	b.releaseAll("shutting down")
+	b.endAllSplits("shutting down")
 	b.chMu.Lock()
 	for i, ch := range b.channels {
 		if ch != nil {
@@ -161,6 +175,7 @@ func (b *Bridge) saveConfig(f func(c *config.Config)) {
 
 func (b *Bridge) Disconnect() {
 	b.releaseAll("radio disconnect requested")
+	b.endAllSplits("radio disconnect requested")
 	b.saveConfig(func(c *config.Config) { c.AutoConnect = false })
 	b.radio.Disconnect()
 	b.notifyUI()
@@ -168,6 +183,7 @@ func (b *Bridge) Disconnect() {
 
 func (b *Bridge) SelectStation(name string) {
 	b.releaseAll("station changed")
+	b.endAllSplits("station changed")
 	b.saveConfig(func(c *config.Config) { c.Station = name })
 	b.radio.SetStation(name)
 }
@@ -201,6 +217,9 @@ func (b *Bridge) ApplyChannels() {
 	snap := b.radio.Snapshot()
 	for _, ch := range started {
 		ch.sync(&snap)
+	}
+	if snap.OwnStation {
+		go b.ensureOwnSlices()
 	}
 	b.notifyUI()
 }
@@ -241,6 +260,11 @@ func (b *Bridge) onRadioUpdate() {
 			go b.dtx.prepare()
 		}
 	}
+	if snap.Connected && snap.OwnStation {
+		if e := b.radio.Epoch(); b.ownEpoch.Swap(e) != e {
+			time.AfterFunc(ownSliceDelay, b.ensureOwnSlices)
+		}
+	}
 	for _, ch := range b.channelList() {
 		ch.sync(&snap)
 	}
@@ -250,7 +274,7 @@ func (b *Bridge) onRadioUpdate() {
 	if o != nil {
 		if !snap.Connected {
 			b.releaseTX(o.c, "radio connection lost")
-		} else if _, ok := snap.SliceByLetter(o.c.ch.cfg.Slice); !ok {
+		} else if _, ok := o.c.ch.txSlice(&snap); !ok {
 			b.releaseTX(o.c, "transmitting slice was closed")
 		}
 	}
@@ -291,21 +315,51 @@ func (b *Bridge) isTXOwner(c *client) bool {
 	return b.tx != nil && b.tx.c == c
 }
 
-// requestTX keys the transmitter for client c on its channel's slice.
-func (b *Bridge) requestTX(c *client, tciAudio, tune bool) error {
-	snap := b.radio.Snapshot()
+// canTransmit checks the radio would allow a transmission on this channel
+// and returns the slice it would use.
+func (b *Bridge) canTransmit(ch *Channel, snap *flex.Snapshot) (flex.Slice, error) {
+	var none flex.Slice
 	if !snap.Connected {
-		return errors.New("radio not connected")
+		return none, errors.New("radio not connected")
 	}
-	sl, ok := snap.SliceByLetter(c.ch.cfg.Slice)
+	sl, ok := ch.txSlice(snap)
 	if !ok {
-		return fmt.Errorf("slice %s is not open", c.ch.cfg.Slice)
+		return none, fmt.Errorf("slice %s is not open", ch.cfg.Slice)
 	}
 	if snap.TX.Inhibit {
-		return errors.New("transmit is inhibited on the radio")
+		return none, errors.New("transmit is inhibited on the radio")
 	}
 	if !snap.Interlock.TxAllowed {
-		return fmt.Errorf("radio reports transmit not allowed (%s)", snap.Interlock.Reason)
+		return none, fmt.Errorf("radio reports transmit not allowed (%s)", snap.Interlock.Reason)
+	}
+	return sl, nil
+}
+
+// keyedOn reports whether a client of this channel holds the transmitter.
+func (b *Bridge) keyedOn(ch *Channel) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.tx != nil && b.tx.c.ch == ch
+}
+
+// requestTX keys the transmitter for client c on its channel's TX slice.
+func (b *Bridge) requestTX(c *client, tciAudio, tune bool) error {
+	snap := b.radio.Snapshot()
+	sl, err := b.canTransmit(c.ch, &snap)
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	busyCW := b.tx != nil && b.tx.c == c && b.tx.cw != nil
+	other := b.tx != nil && b.tx.c != c
+	b.mu.Unlock()
+	if busyCW {
+		return errors.New("CW is being sent")
+	}
+	if !other {
+		if err := b.prepareOwnTX(&snap, sl); err != nil {
+			return err
+		}
 	}
 	b.mu.Lock()
 	if b.tx != nil && b.tx.c != c {
@@ -470,9 +524,15 @@ func (b *Bridge) releaseTX(c *client, reason string) {
 	b.render = nil
 	b.mu.Unlock()
 
-	if o.tune {
+	switch {
+	case o.cw != nil:
+		if reason != "CW sent" { // cut short: empty the keyer and unkey
+			b.radio.ClearCW()
+			b.radio.Xmit(false)
+		}
+	case o.tune:
 		b.radio.TuneTX(false)
-	} else {
+	default:
 		b.radio.Xmit(false)
 	}
 	if o.restoreDAX {
@@ -584,6 +644,14 @@ func (b *Bridge) txLoop() {
 			b.mu.Unlock()
 			b.lg.Warn("SAFETY: client #%d has transmitted for %s, over the %d s limit", o.c.id, keyed.Round(time.Second), maxTXSeconds)
 			b.releaseTX(o.c, "TX time limit reached (watchdog)")
+			continue
+		}
+		if o.cw != nil {
+			why := b.cwFinished(o.cw)
+			b.mu.Unlock()
+			if why != "" {
+				b.releaseTX(o.c, why)
+			}
 			continue
 		}
 		if !o.tciAudio {
@@ -716,6 +784,9 @@ func (b *Bridge) Status(resetMeters bool) Status {
 		kind := "TX"
 		if b.tx.tune {
 			kind = "TUNE"
+		}
+		if b.tx.cw != nil {
+			kind = "CW"
 		}
 		st.TXOwner = fmt.Sprintf("%s: Slice %s, client #%d", kind, b.tx.c.ch.cfg.Slice, b.tx.c.id)
 	}

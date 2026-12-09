@@ -23,6 +23,9 @@ const (
 	ClassInt16_48k = 0x0124
 	ClassInt16_96k = 0x0125
 
+	// ClassMeter carries (meter id, value) pairs of big-endian 16-bit words.
+	ClassMeter = 0x8002
+
 	// TXFrames is the number of stereo frames per DAX TX packet.
 	TXFrames = 128
 )

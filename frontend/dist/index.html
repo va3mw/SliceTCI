@@ -177,6 +177,12 @@ input[type=number] { width: 72px; }
       <label><input id="logTraffic" type="checkbox"> Capture TCI/API traffic in the log</label>
     </div>
     <div class="group">
+      <b>Without SmartSDR</b>
+      <label title="Only used when no SmartSDR or Maestro is on the radio. SliceTCI then registers as its own station and opens the slices its channels need."><input id="ownStation" type="checkbox"> Run as my own station when SmartSDR is closed</label>
+      <div class="field"><label for="ownAnt" title="SliceTCI will not transmit without SmartSDR until you choose an antenna">TX antenna</label><select id="ownAnt"><option value="">None (receive only)</option><option>ANT1</option><option>ANT2</option><option>XVTR</option><option>XVTA</option><option>XVTB</option></select></div>
+      <div class="field"><label for="ownPower" title="Highest RF and tune power used without SmartSDR">Power limit (%)</label><input id="ownPower" type="number" min="1" max="100"></div>
+    </div>
+    <div class="group">
       <b>WSJT-X</b>
       <div class="hint" id="wsjtxLine"></div>
       <div class="slider">
@@ -385,6 +391,7 @@ function renderSettings(s, force) {
     $("maxTx").value = c.max_tx_seconds;
     $("autoDax").checked = c.set_slice_dax; $("logTraffic").checked = c.log_traffic;
     $("digitalTx").checked = c.digital_on_tx; $("spots").checked = c.spots;
+    $("ownStation").checked = c.own_station; $("ownAnt").value = c.own_tx_ant; $("ownPower").value = c.own_max_power;
   }
 }
 $("btnSettings").onclick = async () => {
@@ -480,6 +487,7 @@ $("setSave").onclick = async () => {
     await call("SetOptions", {
       unkey_timeout_ms: +$("unkeyMs").value, protocol_name: $("protoName").value, max_tx_seconds: +$("maxTx").value,
       set_slice_dax: $("autoDax").checked, digital_on_tx: $("digitalTx").checked, spots: $("spots").checked, log_traffic: $("logTraffic").checked,
+      own_station: $("ownStation").checked, own_tx_ant: $("ownAnt").value, own_max_power: +$("ownPower").value,
     });
   } catch { return; }
   close("setDlg");

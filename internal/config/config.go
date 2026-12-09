@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -74,7 +75,17 @@ type Options struct {
 	DigitalOnTX    bool   `json:"digital_on_tx"` // TCI-audio TX: USB/LSB -> DIGU/DIGL and TX DAX on
 	Spots          bool   `json:"spots"`         // TCI spots <-> panadapter spots
 	LogTraffic     bool   `json:"log_traffic"`
+	// Running without SmartSDR, as our own station.
+	OwnStation  bool   `json:"own_station"`
+	OwnTXAnt    string `json:"own_tx_ant"`    // "" = receive only
+	OwnMaxPower int    `json:"own_max_power"` // percent
 }
+
+// DefaultOwnMaxPower is deliberately low: the operator raises it.
+const DefaultOwnMaxPower = 10
+
+// OwnTXAntennas are the transmit antennas the operator can choose.
+var OwnTXAntennas = []string{"", "ANT1", "ANT2", "XVTR", "XVTA", "XVTB"}
 
 // Validate checks options from the UI.
 func (o Options) Validate() error {
@@ -83,6 +94,12 @@ func (o Options) Validate() error {
 	}
 	if o.ProtocolName == "" || strings.ContainsAny(o.ProtocolName, ":,;") {
 		return fmt.Errorf("protocol name must be non-empty and not contain : , ;")
+	}
+	if !slices.Contains(OwnTXAntennas, o.OwnTXAnt) {
+		return fmt.Errorf("unknown TX antenna %q", o.OwnTXAnt)
+	}
+	if o.OwnStation && (o.OwnMaxPower < 1 || o.OwnMaxPower > 100) {
+		return fmt.Errorf("maximum power must be 1-100 %%")
 	}
 	if o.MaxTXSeconds < MinMaxTXSeconds || o.MaxTXSeconds > MaxMaxTXSeconds {
 		return fmt.Errorf("max TX time must be %d-%d s", MinMaxTXSeconds, MaxMaxTXSeconds)
@@ -99,8 +116,9 @@ type Config struct {
 	TXGainDB     int         `json:"tx_gain_db"` // TX audio trim
 	TXFloat      bool        `json:"tx_float"`   // send TX audio as float32 stereo, not int16 mono (the DAX level)
 	AutoConnect  bool        `json:"auto_connect"`
-	Window       *WindowRect `json:"window,omitempty"`     // last window position; nil = centred
-	WSJTXPath    string      `json:"wsjtx_path,omitempty"` // wsjtx.exe for the desktop shortcuts
+	OwnClientID  string      `json:"own_client_id,omitempty"` // given by the radio to our own station
+	Window       *WindowRect `json:"window,omitempty"`        // last window position; nil = centred
+	WSJTXPath    string      `json:"wsjtx_path,omitempty"`    // wsjtx.exe for the desktop shortcuts
 	Options
 }
 
@@ -189,6 +207,12 @@ func (c *Config) normalize() {
 	}
 	if c.ProtocolName == "" {
 		c.ProtocolName = DefaultProtocolName
+	}
+	if c.OwnMaxPower < 1 || c.OwnMaxPower > 100 {
+		c.OwnMaxPower = DefaultOwnMaxPower
+	}
+	if !slices.Contains(OwnTXAntennas, c.OwnTXAnt) {
+		c.OwnTXAnt = ""
 	}
 }
 

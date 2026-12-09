@@ -64,6 +64,10 @@ func (r *Radio) udpLoop(c *net.UDPConn, radio net.IP) {
 		if err != nil {
 			continue
 		}
+		if p.PacketClass == vita.ClassMeter {
+			r.applyMeterValues(p.Payload)
+			continue
+		}
 		r.mu.Lock()
 		s := r.streams[p.StreamID]
 		var h StreamHandler
