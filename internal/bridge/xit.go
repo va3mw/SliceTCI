@@ -38,6 +38,10 @@ func (b *Bridge) enableXITSplit(ch *Channel, rx flex.Slice, wanted int64) error 
 	if !inXITRange(offset) {
 		return fmt.Errorf("%d Hz is more than XIT can reach; set Split uses to Second slice", wanted)
 	}
+	// XIT would move a signal that is on the air (MOX, say).
+	if rx.TX && !b.waitOffAir() {
+		return fmt.Errorf("the radio is transmitting")
+	}
 	if _, err := radioDo(func(cb flex.ReplyFunc) {
 		b.radio.Command(xitCmd(rx.Index, true, int(offset)), cb)
 	}); err != nil {
