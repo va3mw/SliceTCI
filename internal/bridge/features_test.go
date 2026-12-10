@@ -96,11 +96,12 @@ func TestSplitLeavesOtherTransmissionAlone(t *testing.T) {
 	radio, _, c := featureClient(t, 50967)
 	c.send("SPLIT_ENABLE:0,true;")
 	c.expect(t, "split_enable:0,true;", 2*time.Second)
+	time.Sleep(200 * time.Millisecond) // let the TX flag report arrive first
 	radio.push("S0000ABCD|slice 1 tx=0")
 	radio.push("S0|interlock tx_client_handle=0x11111111 state=TRANSMITTING reason= source=MIC tx_allowed=1 amplifier=")
 	time.Sleep(200 * time.Millisecond)
 	c.send("SPLIT_ENABLE:0,false;")
-	radio.expect(t, "slice remove 1", time.Second)
+	radio.expect(t, "slice remove 1", 4*time.Second)
 	if radio.sent("slice set 0 tx=1") {
 		t.Error("moved the TX flag during a transmission")
 	}

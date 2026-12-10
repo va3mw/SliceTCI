@@ -134,6 +134,26 @@ func (b *Bridge) onAir() bool {
 	return keyed || b.radio.Transmitting()
 }
 
+// unkeyWait is how long ending split waits for the radio to report that it
+// has stopped transmitting. The report lags our unkey.
+const unkeyWait = 2 * time.Second
+
+// waitOffAir reports whether the radio is, or shortly becomes, free.
+func (b *Bridge) waitOffAir() bool {
+	b.mu.Lock()
+	keyed := b.tx != nil
+	b.mu.Unlock()
+	if keyed {
+		return false
+	}
+	for deadline := time.Now().Add(unkeyWait); b.radio.Transmitting(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+	return true
+}
+
 // createSlice creates a slice and waits for its status.
 func (b *Bridge) createSlice(args string) (flex.Slice, error) {
 	msg, err := radioDo(func(cb flex.ReplyFunc) { b.radio.CreateSlice(args, cb) })
@@ -272,9 +292,10 @@ func (b *Bridge) endSplit(ch *Channel, reason string) {
 		ch.lg.Info("split off: %s", reason)
 		return
 	}
+	free := b.waitOffAir()
 	snap := b.radio.Snapshot()
 	if snap.Connected {
-		busy := b.onAir()
+		busy := !free
 		if rx, ok := snap.SliceByLetter(ch.cfg.Slice); ok && !busy {
 			b.radio.SetSlice(rx.Index, "tx=1")
 		}

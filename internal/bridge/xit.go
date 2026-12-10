@@ -15,10 +15,6 @@ import (
 // maxXIT is the radio's XIT range, in Hz either side.
 const maxXIT = 99_999
 
-// xitUnkeyWait is how long ending split waits for the radio to stop
-// transmitting before leaving the rest to the background.
-const xitUnkeyWait = 2 * time.Second
-
 func inXITRange(offset int64) bool { return offset >= -maxXIT && offset <= maxXIT }
 
 func xitCmd(idx int, on bool, offset int) string {
@@ -77,7 +73,7 @@ func (b *Bridge) enableXITSplit(ch *Channel, rx flex.Slice, wanted int64) error 
 func (b *Bridge) endXITSplit(ch *Channel, sp splitState) {
 	r := &sp
 	ch.xitRestore = r
-	for deadline := time.Now().Add(xitUnkeyWait); b.radio.Transmitting(); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(unkeyWait); b.radio.Transmitting(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			ch.lg.Warn("the radio is transmitting; XIT will be put back when it stops")
 			go func() {
