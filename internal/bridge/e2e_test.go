@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bufio"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"net/http"
@@ -107,6 +108,17 @@ func (f *fakeRadio) push(s string) {
 	}
 }
 
+// meters sends one meter packet: (id, raw value) pairs.
+func (f *fakeRadio) meters(pairs ...int) {
+	pkt := vita.BuildAudio(0x700, 0, vita.ClassMeter, make([]float32, len(pairs)/2))
+	for i := 0; i+1 < len(pairs); i += 2 {
+		off := 28 + i*2
+		binary.BigEndian.PutUint16(pkt[off:], uint16(pairs[i]))
+		binary.BigEndian.PutUint16(pkt[off+2:], uint16(int16(pairs[i+1])))
+	}
+	f.udp.WriteToUDP(pkt, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: f.clientPort})
+}
+
 func newFakeRadio(t *testing.T) *fakeRadio {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -144,6 +156,14 @@ func (f *fakeRadio) serve() {
 		seq, cmd, _ := strings.Cut(sc.Text(), "|")
 		seq = strings.TrimPrefix(seq, "C")
 		switch {
+		case strings.HasPrefix(cmd, "slice create "):
+			idx, letter, handle := 1, "B", "0x11111111"
+			args := flex.ParseKV(strings.TrimPrefix(cmd, "slice create "))
+			send(fmt.Sprintf("R%s|0|%d", seq, idx))
+			send(fmt.Sprintf("S0000ABCD|slice %d in_use=1 sample_rate=24000 RF_frequency=%s client_handle=%s index_letter=%s mode=%s pan=0x40000000 txant=ANT1 tx=0 dax=0",
+				idx, args["freq"], handle, letter, args["mode"]))
+		case cmd == "meter list":
+			send("R" + seq + "|0|meter 21.src=SLC#21.num=0#21.nam=LEVEL#21.unit=dBm#15.src=TX-#15.num=1#15.nam=FWDPWR#15.unit=dBm#17.src=TX-#17.num=3#17.nam=SWR#17.unit=SWR#")
 		case strings.HasPrefix(cmd, "client udpport "):
 			fmt.Sscan(strings.TrimPrefix(cmd, "client udpport "), &f.clientPort)
 			send("R" + seq + "|0|")
@@ -178,6 +198,16 @@ func (f *fakeRadio) serve() {
 			f.cmds <- cmd
 		}
 		switch {
+		case strings.HasPrefix(cmd, "slice set 1 "):
+			kv := strings.TrimPrefix(cmd, "slice set 1 ")
+			if kv == "tx=1" {
+				slice("tx=0")
+			}
+			send("S0000ABCD|slice 1 " + kv)
+		case strings.HasPrefix(cmd, "slice tune 1 "):
+			send("S0000ABCD|slice 1 RF_frequency=" + strings.TrimPrefix(cmd, "slice tune 1 "))
+		case strings.HasPrefix(cmd, "slice remove "):
+			send("S0000ABCD|slice " + strings.TrimPrefix(cmd, "slice remove ") + " in_use=0")
 		case cmd == "sub client all":
 			send("S0000ABCD|client 0x11111111 connected local_ptt=1 client_id=AAAA-BBBB program=SmartSDR-Win station=SHACK")
 		case cmd == "sub slice all":

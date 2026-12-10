@@ -74,7 +74,14 @@ type Options struct {
 	DigitalOnTX    bool   `json:"digital_on_tx"` // TCI-audio TX: USB/LSB -> DIGU/DIGL and TX DAX on
 	Spots          bool   `json:"spots"`         // TCI spots <-> panadapter spots
 	LogTraffic     bool   `json:"log_traffic"`
+	SplitMethod    string `json:"split_method"` // SplitSlice or SplitXIT
 }
+
+// How a TCI client's split is made on the radio.
+const (
+	SplitSlice = "slice" // a second slice transmits
+	SplitXIT   = "xit"   // XIT on the receive slice
+)
 
 // Validate checks options from the UI.
 func (o Options) Validate() error {
@@ -83,6 +90,9 @@ func (o Options) Validate() error {
 	}
 	if o.ProtocolName == "" || strings.ContainsAny(o.ProtocolName, ":,;") {
 		return fmt.Errorf("protocol name must be non-empty and not contain : , ;")
+	}
+	if o.SplitMethod != "" && o.SplitMethod != SplitSlice && o.SplitMethod != SplitXIT {
+		return fmt.Errorf("unknown split method %q", o.SplitMethod)
 	}
 	if o.MaxTXSeconds < MinMaxTXSeconds || o.MaxTXSeconds > MaxMaxTXSeconds {
 		return fmt.Errorf("max TX time must be %d-%d s", MinMaxTXSeconds, MaxMaxTXSeconds)
@@ -189,6 +199,9 @@ func (c *Config) normalize() {
 	}
 	if c.ProtocolName == "" {
 		c.ProtocolName = DefaultProtocolName
+	}
+	if c.SplitMethod != SplitXIT {
+		c.SplitMethod = SplitSlice
 	}
 }
 

@@ -175,6 +175,7 @@ input[type=number] { width: 72px; }
       <label title="When a client transmits its own (TCI) audio: USB becomes DIGU, LSB becomes DIGL, and TX DAX is turned on if it was off. Both changes are logged and left in place."><input id="digitalTx" type="checkbox"> On TCI-audio transmit, switch USB/LSB to DIGU/DIGL and turn on TX DAX</label>
       <label title="Spots sent by TCI clients are shown on the SmartSDR panadapter for 15 minutes, and clicking one there is reported back to the clients. Turning this off removes the spots SliceTCI added."><input id="spots" type="checkbox"> Show TCI spots on the panadapter</label>
       <label><input id="logTraffic" type="checkbox"> Capture TCI/API traffic in the log</label>
+      <div class="field"><label for="splitMethod" title="How a TCI client's split is made. XIT needs no free slice but reaches only 99.999 kHz.">Split uses</label><select id="splitMethod"><option value="slice">Second slice</option><option value="xit">XIT</option></select></div>
     </div>
     <div class="group">
       <b>WSJT-X</b>
@@ -384,7 +385,7 @@ function renderSettings(s, force) {
     $("unkeyMs").value = c.unkey_timeout_ms; $("protoName").value = c.protocol_name;
     $("maxTx").value = c.max_tx_seconds;
     $("autoDax").checked = c.set_slice_dax; $("logTraffic").checked = c.log_traffic;
-    $("digitalTx").checked = c.digital_on_tx; $("spots").checked = c.spots;
+    $("digitalTx").checked = c.digital_on_tx; $("spots").checked = c.spots; $("splitMethod").value = c.split_method;
   }
 }
 $("btnSettings").onclick = async () => {
@@ -479,7 +480,7 @@ $("setSave").onclick = async () => {
   try {
     await call("SetOptions", {
       unkey_timeout_ms: +$("unkeyMs").value, protocol_name: $("protoName").value, max_tx_seconds: +$("maxTx").value,
-      set_slice_dax: $("autoDax").checked, digital_on_tx: $("digitalTx").checked, spots: $("spots").checked, log_traffic: $("logTraffic").checked,
+      set_slice_dax: $("autoDax").checked, digital_on_tx: $("digitalTx").checked, spots: $("spots").checked, log_traffic: $("logTraffic").checked, split_method: $("splitMethod").value,
     });
   } catch { return; }
   close("setDlg");

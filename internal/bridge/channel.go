@@ -46,6 +46,9 @@ type Channel struct {
 
 	refreshQueued bool // a re-sync after pin expiry is scheduled
 
+	split      splitState
+	xitRestore *splitState // XIT still to be put back; guarded by Bridge.splitMu
+
 	absentSince time.Time // when the slice went missing; zero while present
 	absentGen   int       // bumps on every presence change, voids a pending warning
 	absentWarn  bool      // the "not open" warning was logged for this absence
@@ -147,6 +150,13 @@ func (ch *Channel) start() {
 }
 
 func (ch *Channel) stop() {
+	ch.mu.Lock()
+	keyers := ch.clientList()
+	ch.mu.Unlock()
+	for _, c := range keyers { // unkey before the TX flag moves
+		ch.b.releaseTX(c, "channel stopped")
+	}
+	ch.b.endSplit(ch, "channel stopped")
 	if ch.srv != nil {
 		ch.srv.Close()
 	}
@@ -202,6 +212,9 @@ func (ch *Channel) removeClient(c *client) {
 	ch.mu.Unlock()
 	ch.lg.Info("client #%d disconnected: %s (%d left)", c.id, c.closeReason(), n)
 	ch.b.releaseTX(c, "client disconnected")
+	if n == 0 {
+		ch.b.endSplit(ch, "the last client disconnected")
+	}
 	ch.updateCapture()
 	ch.b.notifyUI()
 }
@@ -217,7 +230,8 @@ func (ch *Channel) clientList() []*client {
 
 // sync recomputes the view from the radio snapshot and pushes differences.
 func (ch *Channel) sync(s *flex.Snapshot) {
-	cur := computeView(s, ch.cfg.Slice)
+	ch.dropLostSplit(s)
+	cur := ch.viewOf(s, ch.splitInfo())
 	ch.mu.Lock()
 	old := ch.last
 	if !cur.Present {
@@ -336,7 +350,7 @@ func (ch *Channel) ensureSliceDAX() {
 func (ch *Channel) pinAndBroadcast(origin *client, key string, val any, echo ...string) {
 	f := pinnable[key]
 	snap := ch.b.radio.Snapshot()
-	radio := computeView(&snap, ch.cfg.Slice)
+	radio := ch.viewOf(&snap, ch.splitInfo())
 	ch.mu.Lock()
 	ch.pins[key] = pin{val: val, base: f.get(&radio), until: time.Now().Add(pinHold)}
 	old := ch.last

@@ -56,7 +56,7 @@ When the radio is remote (over a VPN, Tailscale or any internet link), expect so
 
 ## WSJT-X setup
 
-1. **Settings → Radio:** Rig **TCI Client RX1**, TCI Server `127.0.0.1:50001` (the channel's port). PTT method **CAT**. Mode **None** (SliceTCI switches USB/LSB to DIGU/DIGL itself when transmitting). Split operation **None** or **Fake It** (TCI split is not mapped yet).
+1. **Settings → Radio:** Rig **TCI Client RX1**, TCI Server `127.0.0.1:50001` (the channel's port). PTT method **CAT**. Mode **None** (SliceTCI switches USB/LSB to DIGU/DIGL itself when transmitting). Split operation **Rig**, **Fake It** or **None** (see [Split](#split)).
 
    ![WSJT-X Radio settings for SliceTCI](TCI-Rig.png)
 
@@ -74,6 +74,17 @@ The cause is a timing race inside WSJT-X improved:
 SliceTCI cannot fix this from the server side. To recover, click **Retry** in the error dialog, or open WSJT-X **Settings** and close it with **OK**. Either way the check runs again once the frequency is known, and WSJT-X works normally.
 
 For the second slice, run another WSJT-X instance (`wsjtx --rig-name=SliceB`) and point it at port 50002.
+
+## Split
+
+**Settings > Split uses** chooses how a client's `split_enable` is made. `vfo:0,1` is the transmit frequency either way.
+
+- **Second slice** (default): SliceTCI takes an existing transmit slice on the same band that no channel is using, or creates one next to the receive slice, so the radio needs a free slice. Ending split hands transmit back and removes a slice SliceTCI created. The transmit flag is never moved while the radio is on the air.
+- **XIT**: the receive slice also transmits, offset by XIT. No second slice is needed, but the transmit frequency must be within 99.999 kHz of receive. Beyond that, transmit is blocked until it is back in range. Ending split puts XIT back as it was. Tuning on the radio itself keeps the offset, as XIT does. Turning XIT off on the radio ends split. If the radio connection drops during split, check whether XIT is still on.
+
+## S-meter, power and SWR
+
+`rx_sensors_enable` and `tx_sensors_enable` (30 to 1000 ms) report the signal level, and while that channel is transmitting, forward power, SWR and mic level from the radio's meters. The mic value is the radio's own dBFS reading.
 
 ## Transmit safety
 
@@ -98,16 +109,17 @@ TCI has no authentication, so SliceTCI limits who can reach it:
 
 The log window filters by level (Traffic, Debug, Info, Warnings, Errors) and by text. **Capture TCI/API traffic** records every TCI line in each direction (`#n <-`, `#n ->`) and every radio API command and status. Logs are also written daily to `%APPDATA%\SliceTCI\logs\` (the log window's **Folder** button). Each unkey line carries a TX summary, for example `keyed 12.6 s, 590 TX_CHRONO sent, 590 audio blocks received`.
 
-## TCI coverage (phase 1)
+## TCI coverage
 
 | Area | Commands |
 |---|---|
 | Init burst | `protocol`, `device`, `receive_only`, `trx_count:2` (both indices map to the port's slice, so RX1 and RX2 client settings work), `channel_count:2`, `vfo_limits`, `if_limits`, `modulations_list`, full state, `start`, `ready` |
-| Tuning | `vfo` (A sets; B echoes A), `dds`/`if` (read-only), `modulation`, `rx_filter_band`, `rit_*`, `xit_*` |
+| Tuning | `vfo` (B is the TX frequency in split, otherwise it echoes A), `split_enable`, `dds`/`if` (read-only), `modulation`, `rx_filter_band`, `rit_*`, `xit_*` |
 | TX | `trx` (incl. `tci` source), `tune`, `drive`, `tune_drive`, `tx_enable` |
 | Audio | `audio_start/stop`, `audio_samplerate` 8/12/24/48 kHz, `audio_stream_sample_type`, `audio_stream_channels`, `audio_stream_samples`, `tx_stream_audio_buffering`, TX_CHRONO pull model |
+| Sensors | `rx_sensors_enable`, `tx_sensors_enable`, `rx_sensors`, `rx_channel_sensors`, `tx_sensors`, `rx_smeter` |
 | Spots | `spot`, `spot_delete`, `spot_clear` (in), `clicked_on_spot` (out) |
-| Ignored (logged once) | CW macros/keyer, volume/mute, NB/NR/ANF, sensors, IQ, line-out, and anything unknown |
+| Ignored (logged once) | CW macros/keyer, volume/mute, NB/NR/ANF, IQ, line-out, and anything unknown |
 
 Set commands are echoed to every client right away (WSJT-X waits for this). The value is then held until the radio confirms it, which stops stale radio status from making the value bounce.
 
@@ -149,7 +161,8 @@ tools/mkicon             draws the icon (build/appicon.png, build/windows/icon.i
 
 ## Not done yet / open items
 
-* Split (VFO B to TX frequency), CW macros, meters/sensors, IQ, and SmartLink are deferred, as are other phase 2/3 items in the requirements draft.
+* CW macros, IQ, and SmartLink are deferred, as are other phase 2/3 items in the requirements draft.
+* Split and sensors are tested against a fake radio only, not yet on real hardware. Try transmit into a dummy load first.
 * The TX gain trim is a simple software gain. The level that gives full rated power (OI-15) still has to be measured.
 * `PROTOCOL` reports `ExpertSDR3,2.0` by default for client compatibility (OI-23). You can change it in the UI.
 * A slice that is **not** the TX slice does not follow a band change made outside SliceTCI, because the radio reports no new frequency for it. Reconnect the client if that happens.

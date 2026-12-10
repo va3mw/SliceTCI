@@ -33,6 +33,8 @@ type Slice struct {
 	ModeList     []string `json:"mode_list"`
 	SampleRate   int      `json:"sample_rate"` // DAX audio rate of this slice
 	Locked       bool     `json:"locked"`
+	Pan          string   `json:"pan"`    // panadapter the slice is on, "0x40000000"
+	TXAnt        string   `json:"tx_ant"` // transmit antenna
 
 	freqReports int // times the radio has reported this slice's frequency
 }
@@ -160,6 +162,7 @@ type Radio struct {
 	boundName   string
 	lastRx      time.Time
 	stop        chan struct{}
+	meters      meterTable
 
 	udp      *net.UDPConn
 	udpPort  int
@@ -262,6 +265,7 @@ func (r *Radio) session(ip string, stop chan struct{}) error {
 	r.stations = map[uint32]*Station{}
 	r.tx, r.il = TxState{}, Interlock{TxAllowed: true}
 	r.boundHandle, r.boundName, r.myHandle = 0, "", 0
+	r.meters = meterTable{}
 	r.lastRx = time.Now()
 	r.mu.Unlock()
 
@@ -481,6 +485,11 @@ func (r *Radio) Command(cmd string, cb ReplyFunc) {
 // handleStatus applies a status line. It returns true if the line is one
 // whose state is tracked (the caller then notifies), changed or not.
 func (r *Radio) handleStatus(body string) bool {
+	// Meter definitions use '#' between fields and may contain spaces.
+	if rest, ok := strings.CutPrefix(body, "meter "); ok {
+		r.applyMeters(rest)
+		return false
+	}
 	fields := strings.Fields(body)
 	if len(fields) == 0 {
 		return false
@@ -624,6 +633,10 @@ func (r *Radio) applySlice(idx int, kv map[string]string) {
 			}
 		case "lock":
 			s.Locked = v == "1"
+		case "pan":
+			s.Pan = v
+		case "txant":
+			s.TXAnt = v
 		case "mode":
 			s.Mode = v
 		case "filter_lo":
@@ -840,6 +853,16 @@ func (r *Radio) AddSpot(kv string, cb ReplyFunc) {
 }
 func (r *Radio) RemoveSpot(index int) {
 	r.Command(fmt.Sprintf("spot remove %d", index), nil)
+}
+
+// CreateSlice creates a slice. args are "slice create" key=value pairs. The
+// reply carries the new slice's index.
+func (r *Radio) CreateSlice(args string, cb ReplyFunc) {
+	r.Command("slice create "+args, cb)
+}
+
+func (r *Radio) RemoveSlice(index int) {
+	r.Command(fmt.Sprintf("slice remove %d", index), nil)
 }
 
 // OnOff renders a bool as the radio API's 1/0.
