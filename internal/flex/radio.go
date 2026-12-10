@@ -865,6 +865,13 @@ func (r *Radio) RemoveSlice(index int) {
 	r.Command(fmt.Sprintf("slice remove %d", index), nil)
 }
 
+// Transmitting reports whether the radio is keyed, without copying state.
+func (r *Radio) Transmitting() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.il.Transmitting()
+}
+
 // OnOff renders a bool as the radio API's 1/0.
 func OnOff(b bool) string {
 	if b {
