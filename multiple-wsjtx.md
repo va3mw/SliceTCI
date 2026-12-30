@@ -14,7 +14,7 @@ With SliceTCI 0.6.5 or later you can run one WSJT-X per slice, each with its own
 1. **New users:** download `SliceTCI-<version>.exe` from the [latest release](https://github.com/va3mw/SliceTCI/releases/latest) and double-click it. It is a single program with no installer.
 2. **Already using SliceTCI:** open **Settings** and click **Check for updates**. SliceTCI downloads the new version, checks it and restarts.
 3. When Windows Firewall asks, click **Allow**. Radio audio arrives over the network, so SliceTCI must be allowed to receive it.
-4. Optional but recommended: in **Settings**, click **Install to Program Files**. Windows asks for permission once. SliceTCI then lives in `C:\Program Files\SliceTCI` with a desktop shortcut, and later updates go there too.
+4. Optional but recommended: in **Settings**, click **Install to Program Files**. Windows asks for permission once. SliceTCI then lives in `C:\Program Files\SliceTCI` with a Start menu entry (VA3MW Tools) and a desktop shortcut, and later updates go there too.
 
 Windows may say "Unknown publisher" because the program is not code-signed. That is expected.
 

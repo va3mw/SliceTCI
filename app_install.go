@@ -35,8 +35,8 @@ func (a *App) ask(title, msg string) bool {
 }
 
 // Install copies the running exe to C:\Program Files\SliceTCI (through the
-// Windows UAC prompt), creates a desktop shortcut to it and restarts from
-// there. It returns "" if the operator cancels.
+// Windows UAC prompt), adds it to VA3MW Tools in the Start menu, creates a
+// desktop shortcut and restarts from there. It returns "" if the operator cancels.
 func (a *App) Install() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -48,7 +48,7 @@ func (a *App) Install() (string, error) {
 	}
 	if !a.ask("Install SliceTCI", "Install SliceTCI to\n\n"+filepath.Dir(dst)+"\n\n"+
 		"Windows asks for administrator permission to write there. Settings and logs stay in "+config.Dir()+". "+
-		"A desktop shortcut is created, and SliceTCI restarts from the new location (TCI clients reconnect). "+
+		"It is added to "+toolsGroup+" in the Start menu, a desktop shortcut is created, and SliceTCI restarts from the new location (TCI clients reconnect). "+
 		"Updates install there too, with the same prompt.\n\nInstall now?") {
 		return "", nil
 	}
@@ -57,6 +57,11 @@ func (a *App) Install() (string, error) {
 		return "", fmt.Errorf("install failed: %w", err)
 	}
 	a.log.Log(logx.Info, "app", "installed to %s", dst)
+	if p, err := createToolsShortcut(dst); err != nil {
+		a.log.Log(logx.Warn, "app", "Start menu shortcut failed: %v", err)
+	} else {
+		a.log.Log(logx.Info, "app", "Start menu shortcut created: %s", p)
+	}
 	if p, err := createDesktopShortcut(dst); err != nil {
 		a.log.Log(logx.Warn, "app", "desktop shortcut failed: %v", err)
 	} else {
@@ -78,6 +83,21 @@ func (a *App) CreateShortcut() (string, error) {
 	}
 	a.log.Log(logx.Info, "app", "desktop shortcut created: %s", p)
 	return "Shortcut created: " + p, nil
+}
+
+// AddToTools adds the running exe to VA3MW Tools in the Start menu.
+func (a *App) AddToTools() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	p, err := createToolsShortcut(exe)
+	if err != nil {
+		a.log.Log(logx.Warn, "app", "Start menu shortcut failed: %v", err)
+		return "", err
+	}
+	a.log.Log(logx.Info, "app", "Start menu shortcut created: %s", p)
+	return "Added to " + toolsGroup + " in the Start menu", nil
 }
 
 // CreateSecondRadioShortcut puts a desktop shortcut that starts a second

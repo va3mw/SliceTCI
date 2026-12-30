@@ -12,8 +12,8 @@ Download `SliceTCI-<version>.exe` from the [latest release](https://github.com/v
 
 To keep it in one place:
 
-- **Settings > Install to Program Files** copies the running exe to `C:\Program Files\SliceTCI\SliceTCI.exe`, creates a desktop shortcut and restarts from there. Windows shows a UAC prompt for the copy; SliceTCI itself keeps running as a normal user. Settings and logs stay in `%APPDATA%\SliceTCI`. TCI clients reconnect. Up to 0.6.2 Install put the exe in `%APPDATA%\SliceTCI`; after installing to Program Files, that old copy is deleted at the next start.
-- **Settings > Desktop shortcut** only adds a shortcut to the exe that is running.
+- **Settings > Install to Program Files** copies the running exe to `C:\Program Files\SliceTCI\SliceTCI.exe`, adds it to **VA3MW Tools** in the Start menu, creates a desktop shortcut and restarts from there. Windows shows a UAC prompt for the copy; SliceTCI itself keeps running as a normal user. Settings and logs stay in `%APPDATA%\SliceTCI`. TCI clients reconnect. Up to 0.6.2 Install put the exe in `%APPDATA%\SliceTCI`; after installing to Program Files, that old copy is deleted at the next start.
+- **Settings > Desktop shortcut** and **Settings > Add to VA3MW Tools (Start menu)** only add a shortcut to the exe that is running.
 - **Settings > Check for updates** compares the running version with the [latest GitHub release](https://github.com/va3mw/SliceTCI/releases/latest). If a newer one exists it asks, then downloads it to the temp folder, checks it against the SHA-256 GitHub published, swaps it in and restarts. In Program Files the swap needs the same UAC prompt. The previous exe stays as `SliceTCI.exe.old` until the next start (in Program Files, until the next Windows restart).
 
 SliceTCI also checks once at start-up and notes an available update in the log; it never installs without asking. Update checks only work while the repository is public: GitHub answers 404 for a private one, and SliceTCI reports "no public release found".

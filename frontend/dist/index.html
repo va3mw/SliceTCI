@@ -187,11 +187,12 @@ input[type=number] { width: 72px; }
     <div class="group">
       <b>Install &amp; updates</b>
       <div class="hint" id="installLine"></div>
-      <button class="btn" id="btnInstall" title="Copy SliceTCI to C:\Program Files\SliceTCI (Windows asks for permission), make a desktop shortcut and restart from there">Install to Program Files</button>
+      <button class="btn" id="btnInstall" title="Copy SliceTCI to C:\Program Files\SliceTCI (Windows asks for permission), add it to VA3MW Tools in the Start menu, make a desktop shortcut and restart from there">Install to Program Files</button>
       <div class="slider">
         <button class="btn light" id="btnShortcut" style="flex:1">Desktop shortcut</button>
         <button class="btn light" id="btnUpdate" style="flex:1">Check for updates</button>
       </div>
+      <button class="btn light" id="btnTools" title="Add this copy to the VA3MW Tools folder in the Start menu">Add to VA3MW Tools (Start menu)</button>
       <button class="btn light" id="btnRadio2" title="Put a desktop shortcut that starts a second SliceTCI with its own settings and TCI ports (50011 up), for another radio">Second radio shortcut</button>
     </div>
     <div class="hint" id="aboutLine"></div>
@@ -415,6 +416,7 @@ async function installAction(fn, btn) {
 }
 $("btnInstall").onclick = () => installAction("Install", $("btnInstall"));
 $("btnShortcut").onclick = () => installAction("CreateShortcut", $("btnShortcut"));
+$("btnTools").onclick = () => installAction("AddToTools", $("btnTools"));
 $("btnRadio2").onclick = () => installAction("CreateSecondRadioShortcut", $("btnRadio2"));
 $("btnUpdate").onclick = () => installAction("CheckForUpdates", $("btnUpdate"));
 $("btnWsjtx").onclick = async () => { await installAction("CreateWSJTXShortcuts", $("btnWsjtx")); renderWsjtx(await call("GetWSJTXState")); };
