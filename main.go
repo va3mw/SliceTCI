@@ -15,12 +15,13 @@ import (
 
 	"github.com/va3mw/SliceTCI/internal/config"
 	"github.com/va3mw/SliceTCI/internal/logx"
+	"github.com/va3mw/SliceTCI/internal/report"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
-const version = "0.7.1"
+const version = "0.8.0"
 
 // waitPIDFlag is passed to a restarted SliceTCI (after install or update) so
 // it waits for the previous instance to exit before starting.
@@ -47,6 +48,12 @@ func main() {
 	l := logx.New(filepath.Join(config.Dir(), "logs"))
 	l.SetTraffic(cfg.Get().LogTraffic)
 	l.Log(logx.Info, "app", "SliceTCI %s starting; settings in %s", version, config.Dir())
+
+	if when, err := report.WatchCrashes(l.Dir()); err != nil {
+		l.Log(logx.Debug, "app", "crash details will not be saved: %v", err)
+	} else if !when.IsZero() {
+		l.Log(logx.Error, "app", "SliceTCI crashed on %s; Settings > Report a problem collects the details", when.Format("2006-01-02 15:04:05"))
+	}
 
 	app := NewApp(l, cfg)
 	err := wails.Run(&options.App{

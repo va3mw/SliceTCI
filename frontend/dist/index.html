@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SliceTCI</title>
 <style>
+[hidden] { display: none !important; }
 /* Styled after SmartSDR CAT / DAX: light Windows panel, list of port tiles. */
 :root {
   --win: #ececec; --panel: #ffffff; --line: #c9c9c9; --line2: #e2e2e2;
@@ -195,11 +196,37 @@ input[type=number] { width: 72px; }
       <button class="btn light" id="btnTools" title="Add this copy to the VA3MW Tools folder in the Start menu">Add to VA3MW Tools (Start menu)</button>
       <button class="btn light" id="btnRadio2" title="Put a desktop shortcut that starts a second SliceTCI with its own settings and TCI ports (50011 up), for another radio">Second radio shortcut</button>
     </div>
+    <div class="group"><b>About</b>
+      <div>By Michael Walker VA3MW and Claude. <b>Not related to FlexRadio</b>, which does not make or support SliceTCI.</div>
+      <button class="btn light" id="btnIssue">Report a problem...</button></div>
     <div class="hint" id="aboutLine"></div>
   </div>
   <div class="foot"><span style="flex:1"></span>
     <button class="btn" id="setSave" style="flex:0 0 72px">Save</button>
     <button class="btn light" id="setClose" style="flex:0 0 72px">Close</button>
+  </div>
+</div></div>
+
+<!-- Problem report -->
+<div class="modal" id="repDlg"><div class="dlg">
+  <h3>Report a problem</h3>
+  <div class="content">
+    <div class="group"><b>1. Use the latest version</b>
+      <div id="rpVer">Checking...</div>
+      <button class="btn light" id="rpUpdate" hidden>Update SliceTCI</button></div>
+    <div class="group"><b>2. Make it happen again</b>
+      <div class="hint">It may already be fixed, and the log then shows what happened.</div>
+      <label><input id="rpAgain" type="checkbox" disabled> <span id="rpAgainText">It happened again on this version</span></label></div>
+    <div class="group"><b>3. Save a report</b>
+      <div class="hint">Collects your settings, status and log in a text file in Documents, and opens it. Serial numbers, call signs, names and network addresses are replaced. Nothing is sent.</div>
+      <button class="btn light" id="rpSave">Save report</button>
+      <div class="hint" id="rpPath"></div></div>
+    <div class="group"><b>4. Start an issue on GitHub</b>
+      <div class="hint">Read the report first, because the page is public. The button copies the report and opens GitHub: paste it there and fill in the first three parts.</div>
+      <button class="btn" id="rpGo" disabled>Copy report and open GitHub</button></div>
+  </div>
+  <div class="foot"><span style="flex:1"></span>
+    <button class="btn light" id="rpClose" style="flex:0 0 72px">Close</button>
   </div>
 </div></div>
 
@@ -416,6 +443,40 @@ async function installAction(fn, btn) {
 }
 $("btnInstall").onclick = () => installAction("Install", $("btnInstall"));
 $("btnShortcut").onclick = () => installAction("CreateShortcut", $("btnShortcut"));
+// ---------- problem report ----------
+// The GitHub button needs the latest version, the user's word that the problem
+// happened again on it, and a report saved after that.
+let report = null;
+const showReport = () => { $("rpGo").disabled = !(report && $("rpAgain").checked); };
+$("btnIssue").onclick = async () => {
+  close("setDlg"); open("repDlg");
+  report = null;
+  $("rpAgain").checked = false; $("rpAgain").disabled = true;
+  $("rpUpdate").hidden = true; $("rpPath").textContent = ""; $("rpVer").textContent = "Checking...";
+  showReport();
+  const v = await call("CheckVersion");
+  $("rpUpdate").hidden = !v.newer;
+  $("rpAgain").disabled = v.newer;
+  $("rpAgainText").textContent = `It happened again on version ${v.newer ? v.latest : v.version}`;
+  $("rpVer").textContent = v.newer ? `SliceTCI ${v.latest} is available and you have ${v.version}. Update, then try again.`
+    : v.latest ? `You have the latest version, ${v.version}.`
+    : `You have ${v.version}. SliceTCI could not check for a newer one, so please look on GitHub.`;
+};
+$("rpUpdate").onclick = () => $("btnUpdate").click();
+$("rpAgain").onchange = () => { report = null; $("rpPath").textContent = ""; showReport(); }; // the report holds this answer
+$("rpSave").onclick = async () => {
+  $("rpSave").disabled = true;
+  try { report = await call("CreateReport", $("rpAgain").checked); $("rpPath").textContent = "Saved: " + report.path; } catch {}
+  $("rpSave").disabled = false;
+  showReport();
+};
+$("rpGo").onclick = async () => {
+  try { await navigator.clipboard.writeText(report.text); $("rpPath").textContent = "Report copied: paste it into the issue."; }
+  catch { toast("Could not copy it. Copy the text from the open file instead."); }
+  runtime.BrowserOpenURL("https://github.com/va3mw/SliceTCI/issues/new");
+};
+$("rpClose").onclick = () => close("repDlg");
+
 $("btnTools").onclick = () => installAction("AddToTools", $("btnTools"));
 $("btnRadio2").onclick = () => installAction("CreateSecondRadioShortcut", $("btnRadio2"));
 $("btnUpdate").onclick = () => installAction("CheckForUpdates", $("btnUpdate"));
@@ -540,7 +601,7 @@ document.addEventListener("keydown", e => {
     const r = document.createRange(); r.selectNodeContents($("log"));
     const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
   }
-  if (e.key === "Escape") { cancelEdit(); close("setDlg"); }
+  if (e.key === "Escape") { cancelEdit(); close("setDlg"); close("repDlg"); }
 });
 
 // ---------- main buttons ----------

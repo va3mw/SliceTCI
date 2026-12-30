@@ -98,6 +98,12 @@ TCI has no authentication, so SliceTCI limits who can reach it:
 
 The log window filters by level (Traffic, Debug, Info, Warnings, Errors) and by text. **Capture TCI/API traffic** records every TCI line in each direction (`#n <-`, `#n ->`) and every radio API command and status. Logs are also written daily to `%APPDATA%\SliceTCI\logs\` (the log window's **Folder** button). Each unkey line carries a TX summary, for example `keyed 12.6 s, 590 TX_CHRONO sent, 590 audio blocks received`.
 
+## Report a problem
+
+Open **Settings > Report a problem...**. It checks that you have the latest version, asks you to make the problem happen again on it, and saves a text file in Documents with your settings, SliceTCI's status, the recent log and the details of any crash. Read the file, then click **Copy report and open GitHub** and paste it into the new issue (you need a free GitHub account).
+
+Serial numbers, call signs, radio, station and computer names, and network addresses are replaced with labels such as `[network 1, radio]`. SliceTCI sends nothing itself. The files in the log folder are not cleaned up this way, so don't post those.
+
 ## TCI coverage (phase 1)
 
 | Area | Commands |
